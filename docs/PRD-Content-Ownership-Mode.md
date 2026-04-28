@@ -350,8 +350,22 @@ When `ownershipEnforced` is `true` on the world:
 | **Edit relationship fields** (`characterBonds`, `characterConnections`, `characterBondProgress`) for own character | The character's owner |
 | **Edit shared campaign tracks** | GM* only |
 | **Edit entities without `createdBy`** | Anyone (legacy behavior) |
+| | |
+| **Campaign Management** | |
+| **Edit campaign** (name, type) | GM* only |
+| **Delete campaign** | GM* only |
+| **Attach/detach world** | GM* only |
+| **Add character to campaign** | GM* OR the player adding their own character |
+| **Remove character from campaign** | GM* OR the character's own player |
+| **Add/remove shared campaign assets** | GM* only |
+| **Update shared campaign asset controls** (checkboxes, options, counters) | Any campaign member (these are gameplay interactions, not structural changes) |
+| **Update shared campaign condition meters** (supply, etc.) | Any campaign member (gameplay interaction) |
+| **Add/remove users** | GM* only |
+| **Make/remove guide** | GM* only |
+| **Expansions & Homebrew selection** | GM* only |
+| **Leave campaign** | Any campaign member (self-removal is always allowed) |
 
-*GM = user whose UID is in `world.ownerIds` or `world.campaignGuides` (matching the existing `checkIsOwner()` pattern in Firestore rules).
+*GM = user whose UID is in `world.ownerIds` or `world.campaignGuides` (matching the existing `checkIsOwner()` pattern in Firestore rules). For campaign-level actions, GM = user in `campaign.gmIds`.
 
 When `ownershipEnforced` is `false` or absent: all existing behavior is unchanged.
 
@@ -534,6 +548,32 @@ This hook centralizes the permission logic so individual components don't need t
 - `world.ownerIds` and `world.campaignGuides` from the world store
 - User display names from the users store
 
+### 7.6 Campaign Management Controls
+
+When Content Ownership is enabled, campaign management actions must be restricted to GMs. Currently, many of these actions are gated by `!showGuidedPlayerView`, which works for guided campaigns but allows all co-op members full access. With enforcement on, these need to check GM status directly via `campaign.gmIds`.
+
+**Components and changes needed:**
+
+| Component | File | Changes |
+|---|---|---|
+| `CampaignSettingsMenu` | `src/pages/Campaign/CampaignPage/components/CampaignSettingsMenu/CampaignSettingsMenu.tsx` | When enforcement is on, gate Edit Campaign, Delete Campaign, Expansions & Homebrew, Change Theme, and Change Layout behind GM check (`campaign.gmIds.includes(uid)`) instead of `!showGuidedPlayerView` |
+| `CharacterTab` | `src/pages/Campaign/CampaignPage/components/Tabs/CharacterTab/CharacterTab.tsx` | When enforcement is on, "Add a Character" button only visible to GM or the player themselves (the dialog already only shows the current user's characters, so a player can only add their own) |
+| `CharacterCard` | `src/pages/Campaign/CampaignPage/components/Tabs/CharacterTab/CharacterCard/CharacterCard.tsx` | When enforcement is on, "Remove Character" only visible to GM or the character's own player (`uid === currentUserUid`) |
+| `UserCard` | `src/pages/Campaign/CampaignPage/components/Tabs/CharacterTab/UserCard.tsx` | When enforcement is on, "Remove" and "Make Guide" buttons only visible to GMs |
+| `SharedAssetSection` | `src/pages/Campaign/CampaignPage/components/Tabs/CharacterTab/SharedAssetSection.tsx` | When enforcement is on, hide "Add Shared Asset" button and asset remove controls for non-GMs. Asset gameplay controls (checkboxes, options, counters) remain interactive for all players. |
+| `WorldTab` | `src/pages/Campaign/CampaignPage/components/Tabs/WorldTab.tsx` | When enforcement is on, hide "Remove World" button and world selection for non-GMs |
+
+**Note:** "Leave Campaign" remains available to all players regardless of enforcement — a player should always be able to remove themselves.
+
+**Firestore rules for campaign management:** Campaign document writes are currently `allow read, write, delete: if request.auth.uid != null` — any authenticated user can modify any campaign. When enforcement is on, campaign document updates need nuanced rules:
+- **Structural changes** (name, type, worldId, characters array, users array, gmIds, expansionIds) — restricted to users in `gmIds`
+- **Gameplay interactions** (conditionMeters, specialTracks) — allowed for any campaign member (user in `campaign.users`)
+- **Self-removal** (leaveCampaign removes the user from `users` and their characters from `characters`) — allowed for the user being removed
+- **Self-addition via join link** (addUserToCampaign adds the user to `users`) — allowed for the user being added
+- **Adding own character** (adding to `characters` array where `uid` matches `request.auth.uid`) — allowed for any campaign member
+
+This is a significant Firestore rules change on the `/campaigns/{campaignId}` path. The rule will need to inspect `affectedKeys()` to distinguish structural changes from gameplay interactions.
+
 ---
 
 ## 8. Edge Cases
@@ -611,6 +651,19 @@ This hook centralizes the permission logic so individual components don't need t
 - Restrict shared campaign track creation/editing/deletion to GMs when enforcement is on
 - Display appropriate UI state for non-GM players (disabled controls, tooltip)
 - **Verification:** Non-GM players cannot add/edit/delete shared tracks; GMs can
+
+### Phase 6: UI — Campaign Management
+- Gate campaign settings menu actions behind GM check when enforcement is on (§7.6)
+- Gate add/remove character controls (§7.6)
+- Gate shared asset add/remove controls (§7.6)
+- Gate world attach/detach controls (§7.6)
+- Gate user management controls (remove user, make guide) (§7.6)
+- Update Firestore rules for campaign document writes when enforcement is on
+- **Verification:**
+  - Non-GM co-op player cannot edit campaign settings, manage shared assets, attach/detach world, or remove other players
+  - Non-GM co-op player CAN: leave campaign, add their own character, remove their own character, interact with shared asset gameplay controls (checkboxes, counters), update shared condition meters (supply, etc.)
+  - GM can do everything
+  - All controls work normally when enforcement is off
 
 ### Optional: Feature Flag Rollout
 - Add `ownership-enforcement` to `activeFeatureFlags` in `src/hooks/featureFlags/activeFeatureFlags.ts`
